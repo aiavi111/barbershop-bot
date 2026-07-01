@@ -4,6 +4,7 @@
   "description": "Production-ready Telegram bot for a barbershop (Telegraf + PostgreSQL + Prisma)",
   "private": true,
   "license": "UNLICENSED",
+  "postinstall": "prisma generate",
   "main": "dist/index.js",
   "scripts": {
     "dev": "tsx watch src/index.ts",
