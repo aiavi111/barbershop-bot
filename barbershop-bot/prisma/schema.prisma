@@ -1,0 +1,196 @@
+// Prisma schema for the barbershop Telegram bot.
+// All timestamps are stored in UTC; timezone conversion happens in the app layer (see src/utils/datetime.ts).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  CLIENT
+  BARBER
+  ADMIN
+}
+
+enum BookingStatus {
+  CONFIRMED
+  CANCELLED
+  COMPLETED
+}
+
+enum CreatedBy {
+  CLIENT
+  ADMIN
+}
+
+enum BlockType {
+  MANUAL
+  VACATION
+}
+
+/// Every human who has ever pressed /start. Role determines which menu they see.
+model User {
+  id         String   @id @default(cuid())
+  telegramId BigInt   @unique
+  username   String?
+  firstName  String
+  lastName   String?
+  phone      String?
+  role       Role     @default(CLIENT)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  barber   Barber?
+  bookings Booking[] @relation("ClientBookings")
+  reviews  Review[]
+
+  @@index([role])
+}
+
+/// A barber is a User (role=BARBER) plus barber-specific data.
+model Barber {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  displayName String
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workingHours WorkingHour[]
+  timeBlocks   TimeBlock[]
+  bookings     Booking[]       @relation("BarberBookings")
+  services     BarberService[]
+}
+
+/// One working "shift" of a barber on a given weekday. A barber can have several
+/// shifts per weekday (e.g. 09:00-13:00 and 14:00-21:00) — the gap between shifts
+/// is naturally treated as a break, no separate "break" entity is needed.
+model WorkingHour {
+  id       String @id @default(cuid())
+  barberId String
+  barber   Barber @relation(fields: [barberId], references: [id], onDelete: Cascade)
+  weekday  Int // 0 = Sunday ... 6 = Saturday
+  startMin Int // minutes from midnight, shop-local time
+  endMin   Int // minutes from midnight, shop-local time
+
+  @@index([barberId, weekday])
+}
+
+/// A blocked interval for a barber: manually closed time, or vacation.
+/// Any overlap with this range makes the barber unavailable for booking.
+model TimeBlock {
+  id        String    @id @default(cuid())
+  barberId  String
+  barber    Barber    @relation(fields: [barberId], references: [id], onDelete: Cascade)
+  startAt   DateTime // UTC
+  endAt     DateTime // UTC
+  type      BlockType
+  reason    String?
+  createdAt DateTime  @default(now())
+
+  @@index([barberId, startAt, endAt])
+}
+
+model Service {
+  id          String   @id @default(cuid())
+  name        String
+  price       Int // whole currency units (e.g. RUB)
+  durationMin Int
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  bookings Booking[]
+  barbers  BarberService[]
+}
+
+/// Which services a given barber performs.
+model BarberService {
+  barberId  String
+  serviceId String
+  barber    Barber  @relation(fields: [barberId], references: [id], onDelete: Cascade)
+  service   Service @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@id([barberId, serviceId])
+}
+
+model Booking {
+  id       String @id @default(cuid())
+
+  // Real Telegram user, when the booking was made by a client through the bot.
+  clientId String?
+  client   User?  @relation("ClientBookings", fields: [clientId], references: [id])
+
+  // Filled in when an admin creates a booking manually for a walk-in/phone client.
+  clientNameManual  String?
+  clientPhoneManual String?
+
+  barberId  String
+  barber    Barber  @relation("BarberBookings", fields: [barberId], references: [id])
+  serviceId String
+  service   Service @relation(fields: [serviceId], references: [id])
+
+  startAt DateTime // UTC
+  endAt   DateTime // UTC
+
+  status        BookingStatus @default(CONFIRMED)
+  priceSnapshot Int
+  createdBy     CreatedBy     @default(CLIENT)
+
+  // Reminder bookkeeping (client and barber are reminded on different schedules).
+  clientReminded24h Boolean @default(false)
+  clientReminded2h  Boolean @default(false)
+  clientReminded30m Boolean @default(false)
+  barberReminded24h Boolean @default(false)
+  barberReminded1h  Boolean @default(false)
+  reviewRequested   Boolean @default(false)
+
+  cancelledAt  DateTime?
+  cancelReason String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  review Review?
+
+  // Defensive last line of defence against duplicate slots. The authoritative guard
+  // against double-booking is the advisory-lock transaction in booking.service.ts,
+  // because a plain unique index can't express "unique only among CONFIRMED rows"
+  // without a partial index. See booking.service.ts createBooking().
+  @@index([barberId, startAt])
+  @@index([clientId])
+  @@index([status])
+}
+
+model Review {
+  id        String   @id @default(cuid())
+  bookingId String   @unique
+  booking   Booking  @relation(fields: [bookingId], references: [id])
+  clientId  String
+  client    User     @relation(fields: [clientId], references: [id])
+  rating    Int
+  comment   String?
+  createdAt DateTime @default(now())
+}
+
+/// Single-row table for shop-wide settings editable from the admin ⚙️ Настройки menu.
+model Settings {
+  id          String  @id @default("singleton")
+  groupChatId BigInt?
+  shopName    String  @default("Барбершоп")
+  address     String?
+  contactPhone String?
+  contactInfo String?
+}
+
+/// Persists Telegraf FSM session state in Postgres so scenes survive bot restarts.
+model BotSession {
+  key       String   @id
+  data      Json
+  updatedAt DateTime @updatedAt
+}
