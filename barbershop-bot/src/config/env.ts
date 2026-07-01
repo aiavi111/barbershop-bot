@@ -12,6 +12,8 @@ const envSchema = z.object({
   BOOKING_MAX_DAYS_AHEAD: z.coerce.number().int().positive().default(30),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('production'),
   LOG_LEVEL: z.string().default('info'),
+  CRON_SECRET: z.string().optional(),
+  TELEGRAM_WEBHOOK_SECRET: z.string().optional(),
 });
 
 const parsed = envSchema.safeParse(process.env);
